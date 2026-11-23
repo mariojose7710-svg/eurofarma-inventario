@@ -81,6 +81,14 @@ tr:last-child td{border-bottom:none}
 .item-row-form{display:grid;grid-template-columns:2fr 80px 130px 130px 50px;gap:8px;align-items:end;margin-bottom:8px;padding:8px;background:var(--bg2);border-radius:6px;border:1px solid var(--border)}
 .item-row-form input{padding:6px 8px;font-size:12px;border:1px solid var(--border);border-radius:5px;width:100%}
 .item-row-form label{font-size:10px;color:var(--text2);display:block;margin-bottom:2px}
+.item-row-form .coment{grid-column:1/-1}
+.item-row-form .coment input{font-size:12px;background:white}
+.imp-table{width:100%;border-collapse:collapse;font-size:12px}
+.imp-table th{position:sticky;top:0;background:var(--bg2);text-align:left;padding:6px;font-size:11px;color:var(--text2);z-index:1}
+.imp-table td{padding:5px 6px;border-bottom:1px solid var(--border);vertical-align:middle}
+.imp-table input,.imp-table select{padding:5px 6px;font-size:12px;border:1px solid var(--border);border-radius:5px;width:100%}
+.imp-table tr.nomatch td{background:#fff8ec}
+.imp-orig{font-size:10px;color:var(--text2);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .item-row-form .prod-name{font-size:11px;font-weight:500;color:var(--brand);align-self:center;padding-top:14px}
 .spinner{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,0.4);border-top-color:white;border-radius:50%;animation:spin 0.7s linear infinite;vertical-align:middle;margin-right:5px}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -175,6 +183,11 @@ tr:last-child td{border-bottom:none}
       <select id="l-linea"><option value="">Todas las líneas</option></select>
       <button class="btn btn-outline" onclick="cargarPortafolioL()">📋 Cargar portafolio L invertida</button>
       <button class="btn btn-outline" onclick="vaciosAgotado()">0️⃣ Vacíos = agotado</button>
+      <button class="btn btn-outline" onclick="document.getElementById('imp-file').click()">📥 Importar Excel / CSV</button>
+      <button class="btn btn-outline" onclick="document.getElementById('imp-foto').click()">📷 Desde foto</button>
+      <a href="#" onclick="descargarPlantillaInventario();return false" style="font-size:11px;color:var(--brand)">Descargar plantilla</a>
+      <input type="file" id="imp-file" accept=".xlsx,.xls,.csv,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display:none" onchange="importarArchivo(this)">
+      <input type="file" id="imp-foto" accept="image/*" multiple style="display:none" onchange="importarFoto(this)">
       <span style="font-size:11px;color:var(--text2)">Pon la cantidad en anaquel; 0 = agotado. Los productos del portafolio que dejes en blanco no se guardan.</span>
     </div>
     <div id="items-container" style="margin-top:12px">
@@ -354,6 +367,21 @@ tr:last-child td{border-bottom:none}
 <div class="loading-overlay" id="loading-overlay">
   <div class="loading-spinner"></div>
   <span id="loading-msg">Sincronizando con Google Sheets...</span>
+</div>
+
+<div class="modal-overlay" id="modal-import">
+  <div class="modal" style="max-width:1100px;width:96vw;max-height:92vh;display:flex;flex-direction:column">
+    <div class="modal-header">
+      <span class="modal-title" id="imp-title">Revisar inventario importado</span>
+      <button class="modal-close" onclick="cerrarImport()">✕</button>
+    </div>
+    <div id="imp-body" style="overflow:auto;flex:1"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;padding-top:12px;border-top:1px solid var(--border);flex-wrap:wrap">
+      <span id="imp-resumen" style="font-size:12px;color:var(--text2);margin-right:auto"></span>
+      <button class="btn btn-outline" onclick="cerrarImport()">Cancelar</button>
+      <button class="btn btn-primary" onclick="aplicarImport()">✅ Agregar a la visita</button>
+    </div>
+  </div>
 </div>
 
 <div class="modal-overlay" id="modal-detail">
@@ -779,7 +807,7 @@ function cargarPortafolioL() {
   L_INV.filter(([c,canal,linea]) => L_CANALES_FARMACIA.includes(canal) && (!lin || linea === lin)).forEach(([c]) => {
     if (currentItems.find(i => i.code === c)) return;
     const p = PRODUCTS.find(x => x.code === c); if (!p) return;
-    currentItems.push({ code: c, name: p.name, canal: p.canal, qty: '', lote: '', expira: '', l: true }); n++;
+    currentItems.push({ code: c, name: p.name, canal: p.canal, qty: '', lote: '', expira: '', coment: '', l: true }); n++;
   });
   renderItems();
   if (!n) alert('Los productos de esa línea ya están en la lista.');
@@ -909,6 +937,161 @@ function initPortafolio() {
   document.getElementById('pf-cadena').innerHTML = '<option value="">Todas las cadenas</option>' + Object.keys(SUCURSALES).map(c => `<option>${c}</option>`).join('');
   const d = new Date(); document.getElementById('pf-desde').value = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-01';
   onPfZona();
+}
+
+// ===================== IMPORTAR INVENTARIO (Excel / CSV / foto) =====================
+const CDN_XLSX = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+const CDN_TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+function cargarScript(src) {
+  return new Promise((ok, fail) => {
+    if (document.querySelector(`script[src="${src}"]`)) return ok();
+    const sc = document.createElement('script'); sc.src = src; sc.onload = ok;
+    sc.onerror = () => fail(new Error('No se pudo descargar el lector (revisa la conexión a internet).'));
+    document.head.appendChild(sc);
+  });
+}
+const STOP = new Set(['mg','ml','g','mcg','tab','tabs','tabletas','tableta','cpr','comp','comprimidos','caps','capsulas','cap','x','sol','susp','jbe','jarabe','iny','amp','frasco','fco','caja','cj','und','unid','gotas','crema','oral','de','con','y','el','la','en','por']);
+const tokensDe = t => normTxt(t).replace(/(\d)[\s]*(mg|ml|mcg|g|%)\b/g, '$1$2').replace(/(\d),(\d)/g, '$1.$2').split(/[^a-z0-9.%]+/).filter(Boolean);
+const numsDe = t => [...new Set((normTxt(t).replace(/(\d),(\d)/g, '$1.$2').match(/\d+(?:\.\d+)?/g) || []))];
+const _PROD_TOK = (() => PRODUCTS.map(p => { const t = tokensDe(p.name); return { p, alfa: [...new Set(t.filter(x => /^[a-z]{2,}$/.test(x) && !STOP.has(x)))], num: numsDe(p.name) }; }))();
+function buscarProducto(texto) {
+  const tx = normTxt(texto);
+  const cod = (tx.match(/\b\d{6}\b/g) || []).find(c => PRODUCTS.some(p => p.code === c));
+  if (cod) return { p: PRODUCTS.find(p => p.code === cod), score: 9 };
+  const t = new Set(tokensDe(texto)), tn = new Set(numsDe(texto)); let best = null, second = 0;
+  _PROD_TOK.forEach(({ p, alfa, num }) => {
+    if (!alfa.length || !t.has(alfa[0])) return;          // la marca (primera palabra) debe aparecer
+    const a = alfa.filter(x => t.has(x)).length / alfa.length;
+    const n = num.length ? num.filter(x => tn.has(x)).length / num.length : 0.5;
+    const sc = a * 2 + n;
+    if (!best || sc > best.score) { second = best ? best.score : 0; best = { p, score: sc }; } else if (sc > second) second = sc;
+  });
+  if (best && best.score >= 2) return Object.assign(best, { dudoso: best.score - second < 0.3 });
+  return null;
+}
+const MESES = { ene:1, feb:2, mar:3, abr:4, may:5, jun:6, jul:7, ago:8, sep:9, set:9, oct:10, nov:11, dic:12, jan:1, apr:4, aug:8, dec:12 };
+function aMes(v) {
+  if (v == null || v === '') return '';
+  if (v instanceof Date && !isNaN(v)) return v.getFullYear() + '-' + String(v.getMonth()+1).padStart(2,'0');
+  if (typeof v === 'number' && v > 30000 && v < 80000) { const d = new Date(Math.round((v - 25569) * 864e5)); return d.getUTCFullYear() + '-' + String(d.getUTCMonth()+1).padStart(2,'0'); }
+  const s = normTxt(v); let m;
+  const y4 = y => (y.length === 2 ? 2000 + Number(y) : Number(y));
+  if ((m = s.match(/\b(20\d{2})[\/\-.](\d{1,2})\b/))) return m[1] + '-' + m[2].padStart(2,'0');
+  if ((m = s.match(/\b\d{1,2}[\/\-.](\d{1,2})[\/\-.](\d{2,4})\b/))) return y4(m[2]) + '-' + m[1].padStart(2,'0');
+  if ((m = s.match(/\b(\d{1,2})[\/\-.](\d{2,4})\b/)) && Number(m[1]) <= 12) return y4(m[2]) + '-' + m[1].padStart(2,'0');
+  if ((m = s.match(/\b([a-z]{3})[a-z]*[\s\/\-.]*(\d{2,4})\b/)) && MESES[m[1]]) return y4(m[2]) + '-' + String(MESES[m[1]]).padStart(2,'0');
+  return '';
+}
+// Interpreta un renglón de texto libre (foto o archivo sin encabezados)
+function parsearLinea(linea) {
+  const prod = buscarProducto(linea);
+  const vence = aMes(linea);
+  let lote = ''; const ml = linea.match(/\blote?\s*[:#]?\s*([A-Z0-9\-]{3,})/i) || linea.match(/\b(L[\-]?\d[A-Z0-9\-]{2,})\b/i);
+  if (ml) lote = ml[1];
+  // Cantidad: último número entero "suelto" (no código, no concentración, no fecha, no parte del nombre)
+  const usados = new Set(prod ? tokensDe(prod.p.name).flatMap(t => t.match(/\d+/g) || []) : []);
+  const limpio = linea.replace(/\b\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b/g, ' ').replace(/\b\d{1,2}[\/\-.]\d{2,4}\b/g, ' ').replace(lote, ' ');
+  const nums = [...limpio.matchAll(/(?<![\w.,])(\d{1,5})(?![\w.,%]|\s*(?:mg|ml|mcg|g|%|cpr|tab|caps|comp)\b)/gi)].map(x => x[1]).filter(n => n.length < 6 && !usados.has(n));
+  const qty = nums.length ? String(Number(nums[nums.length - 1])) : '';
+  return { prod, qty, lote, vence };
+}
+const COLS = { code: /^(cod|codigo|código|sku|item|clave)/, name: /(producto|descrip|nombre|articulo|artículo|medicamento)/, qty: /(cant|existen|stock|invent|unidad|saldo|fisico|físico|qty)/, lote: /^lote|lot/, vence: /(venc|expir|caduc|fecha)/, coment: /(coment|observ|nota)/ };
+function filasDesdeTabla(rows) {
+  // Busca el renglón de encabezados en las primeras 15 filas
+  let h = -1, map = {};
+  for (let i = 0; i < Math.min(15, rows.length); i++) {
+    const m = {}; rows[i].forEach((c, j) => { const t = normTxt(c); Object.entries(COLS).forEach(([k, re]) => { if (t && re.test(t) && m[k] == null) m[k] = j; }); });
+    if (m.name != null || (m.code != null && m.qty != null)) { h = i; map = m; break; }
+  }
+  const out = [];
+  rows.slice(h + 1).forEach(r => {
+    const orig = r.filter(c => c !== '' && c != null).join(' | ');
+    if (!orig.trim()) return;
+    if (h < 0) { const x = parsearLinea(orig); out.push(Object.assign(x, { orig })); return; }
+    const txt = [map.code != null ? r[map.code] : '', map.name != null ? r[map.name] : ''].join(' ');
+    const prod = buscarProducto(txt);
+    const q = map.qty != null ? String(r[map.qty]).replace(/[^\d.]/g, '') : '';
+    out.push({ orig, prod, qty: q === '' ? '' : String(Math.round(Number(q))), lote: map.lote != null ? String(r[map.lote]).trim() : '', vence: map.vence != null ? aMes(r[map.vence]) : '', coment: map.coment != null ? String(r[map.coment]).trim() : '' });
+  });
+  return out;
+}
+async function importarArchivo(inp) {
+  const f = inp.files[0]; inp.value = ''; if (!f) return;
+  showLoading('Leyendo ' + f.name + '...');
+  try {
+    let rows;
+    if (/\.csv$/i.test(f.name) || f.type === 'text/csv') {
+      const txt = await f.text(); const sep = (txt.split('\n')[0].match(/;/g) || []).length > (txt.split('\n')[0].match(/,/g) || []).length ? ';' : ',';
+      rows = txt.split(/\r?\n/).map(l => { const o = []; let cur = '', q = false; for (const ch of l) { if (ch === '"') q = !q; else if (ch === sep && !q) { o.push(cur); cur = ''; } else cur += ch; } o.push(cur); return o.map(x => x.trim()); });
+    } else {
+      await cargarScript(CDN_XLSX);
+      const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true });
+      rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+    }
+    hideLoading(); abrirRevision(filasDesdeTabla(rows), 'Archivo: ' + f.name);
+  } catch (e) { hideLoading(); alert('❌ No se pudo leer el archivo: ' + e.message); }
+}
+async function reducirImagen(file) {
+  const img = await new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = fail; i.src = URL.createObjectURL(file); });
+  const k = Math.min(1, 2200 / Math.max(img.width, img.height)); const c = document.createElement('canvas');
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  const ctx = c.getContext('2d'); ctx.filter = 'grayscale(1) contrast(1.4)'; ctx.drawImage(img, 0, 0, c.width, c.height);
+  return { canvas: c, url: img.src };
+}
+async function importarFoto(inp) {
+  const files = [...inp.files]; inp.value = ''; if (!files.length) return;
+  showLoading('Preparando lector de texto (la primera vez tarda un poco)...');
+  try {
+    await cargarScript(CDN_TESS);
+    const worker = await Tesseract.createWorker('spa', 1, { logger: m => { if (m.status === 'recognizing text') document.getElementById('loading-msg').textContent = 'Leyendo foto... ' + Math.round(m.progress * 100) + '%'; } });
+    const filas = [], fotos = [];
+    for (let i = 0; i < files.length; i++) {
+      document.getElementById('loading-msg').textContent = `Leyendo foto ${i+1} de ${files.length}...`;
+      const { canvas, url } = await reducirImagen(files[i]); fotos.push(url);
+      const { data } = await worker.recognize(canvas);
+      data.text.split('\n').map(l => l.trim()).filter(l => l.length > 3).forEach(l => filas.push(Object.assign(parsearLinea(l), { orig: l })));
+    }
+    await worker.terminate(); hideLoading();
+    abrirRevision(filas, files.length + ' foto(s) — revisa cada dato contra la foto antes de agregar', fotos);
+  } catch (e) { hideLoading(); alert('❌ No se pudo leer la foto: ' + (e.message || e)); }
+}
+let _imp = [];
+const _OPC_PROD = () => PRODUCTS.slice().sort((a,b) => a.name.localeCompare(b.name)).map(p => `<option value="${p.code}">${p.name} (${p.code})</option>`).join('');
+function abrirRevision(filas, origen, fotos) {
+  _imp = filas.map((f, i) => Object.assign({ i, incluir: !!f.prod, code: f.prod ? f.prod.p.code : '', dudoso: f.prod && f.prod.dudoso, coment: f.coment || '' }, f));
+  const ok = _imp.filter(f => f.code).length, no = _imp.length - ok, opc = _OPC_PROD();
+  const fila = f => `<tr class="${f.code ? '' : 'nomatch'}" data-i="${f.i}" ${f.code ? '' : 'data-nm="1" style="display:none"'}>
+    <td><input type="checkbox" ${f.incluir ? 'checked' : ''} onchange="_imp[${f.i}].incluir=this.checked;resumenImport()"></td>
+    <td><div class="imp-orig" title="${String(f.orig).replace(/"/g,'&quot;')}">${String(f.orig).replace(/</g,'&lt;')}</div>${f.dudoso ? '<span class="badge badge-amber" style="font-size:9px">verificar</span>' : ''}</td>
+    <td style="min-width:220px"><select onchange="_imp[${f.i}].code=this.value;_imp[${f.i}].incluir=!!this.value;this.closest('tr').querySelector('input[type=checkbox]').checked=!!this.value;resumenImport()"><option value="">— No es producto Eurofarma —</option>${opc.replace(`value="${f.code}"`, `value="${f.code}" selected`)}</select></td>
+    <td style="width:70px"><input type="number" min="0" value="${f.qty}" onchange="_imp[${f.i}].qty=this.value"></td>
+    <td style="width:100px"><input type="text" value="${f.lote}" onchange="_imp[${f.i}].lote=this.value"></td>
+    <td style="width:130px"><input type="month" value="${f.vence}" onchange="_imp[${f.i}].vence=this.value"></td>
+    <td style="min-width:140px"><input type="text" value="${String(f.coment).replace(/"/g,'&quot;')}" placeholder="Comentario" onchange="_imp[${f.i}].coment=this.value"></td></tr>`;
+  document.getElementById('imp-title').textContent = 'Revisar inventario importado';
+  document.getElementById('imp-body').innerHTML = `<p style="font-size:12px;color:var(--text2);margin-bottom:8px">${origen}. Se reconocieron <strong>${ok}</strong> renglones como productos Eurofarma${no ? ` y <strong>${no}</strong> no coinciden <a href="#" onclick="verNoCoinciden(this);return false">(mostrar)</a>` : ''}. Corrige lo necesario y toca “Agregar a la visita”.</p>
+    ${fotos && fotos.length ? `<div style="display:flex;gap:8px;overflow-x:auto;margin-bottom:10px">${fotos.map(u => `<a href="${u}" target="_blank"><img src="${u}" style="height:110px;border-radius:6px;border:1px solid var(--border)"></a>`).join('')}</div>` : ''}
+    ${_imp.length ? `<table class="imp-table"><thead><tr><th></th><th>Texto leído</th><th>Producto</th><th>Cant.</th><th>Lote</th><th>Vence</th><th>Comentario</th></tr></thead><tbody>${_imp.map(fila).join('')}</tbody></table>` : '<div class="empty">No se encontró texto legible. Intenta con una foto más cercana, derecha y con buena luz.</div>'}`;
+  resumenImport();
+  document.getElementById('modal-import').classList.add('open');
+}
+function verNoCoinciden(a) { document.querySelectorAll('#imp-body tr[data-nm]').forEach(tr => tr.style.display = ''); a.remove(); }
+function resumenImport() { document.getElementById('imp-resumen').textContent = _imp.filter(f => f.incluir && f.code).length + ' producto(s) seleccionados'; }
+function cerrarImport() { document.getElementById('modal-import').classList.remove('open'); }
+function aplicarImport() {
+  const sel = _imp.filter(f => f.incluir && f.code); let n = 0, act = 0;
+  sel.forEach(f => {
+    const p = PRODUCTS.find(x => x.code === f.code); if (!p) return;
+    // Si el producto ya está en la visita sin cantidad (p. ej. cargado del portafolio), se completa; si no, se agrega otra fila (otro lote)
+    const ex = currentItems.find(i => i.code === f.code && String(i.qty).trim() === '' && !i.lote);
+    const data = { qty: f.qty === '' ? '' : String(f.qty), lote: f.lote || '', expira: f.vence || '', coment: f.coment || '' };
+    if (ex) { Object.assign(ex, data); act++; } else { currentItems.push(Object.assign({ code: p.code, name: p.name, canal: p.canal, l: false, origen: 'import' }, data)); n++; }
+  });
+  renderItems(); cerrarImport();
+  alert(`✅ ${n} producto(s) agregados${act ? ` y ${act} completados` : ''}. Revisa la lista y guarda la visita.`);
+}
+function descargarPlantillaInventario() {
+  descargarCSV('plantilla_inventario_farmacia.csv', [['Codigo','Producto','Cantidad','Lote','Vencimiento (MM/AAAA)','Comentario'], ['427759','ATROLIP 10MG 28CPR','12','L2025A01','08/2027','Ejemplo: el dependiente indica alta rotación']]);
 }
 
 let currentItems = [];
@@ -1070,7 +1253,7 @@ function cerrarListaProductos(e) { if (e) e.stopPropagation(); document.getEleme
 
 function addProduct(code, name, canal) {
   if (currentItems.find(i => i.code === code)) { alert('Este producto ya fue agregado.'); return; }
-  currentItems.push({ code, name, canal, qty: '', lote: '', expira: '', l: false });
+  currentItems.push({ code, name, canal, qty: '', lote: '', expira: '', coment: '', l: false });
   renderItems();
   // La lista queda abierta para seguir agregando; si se había escrito un filtro, se limpia
   const inp = document.getElementById('prod-search');
@@ -1078,8 +1261,8 @@ function addProduct(code, name, canal) {
   searchProducts();
 }
 
-function removeItem(code) {
-  currentItems = currentItems.filter(i => i.code !== code);
+function removeItem(idx) {
+  currentItems.splice(idx, 1);
   renderItems();
 }
 
@@ -1097,7 +1280,8 @@ function renderItems() {
       <div><label>Cantidad</label><input type="number" min="0" placeholder="${item.l ? '—' : '0'}" value="${item.qty}" onchange="updateItem(${idx},'qty',this.value)"></div>
       <div><label>N° Lote</label><input type="text" placeholder="Ej: L2024001" value="${item.lote}" onchange="updateItem(${idx},'lote',this.value)"></div>
       <div><label>Fecha Expiración</label><input type="month" value="${item.expira}" onchange="updateItem(${idx},'expira',this.value)"></div>
-      <div style="padding-top:14px"><button class="btn btn-danger btn-sm" onclick="removeItem('${item.code}')">✕</button></div>`;
+      <div style="padding-top:14px"><button class="btn btn-danger btn-sm" onclick="removeItem(${idx})">✕</button></div>
+      <div class="coment"><input type="text" placeholder="💬 Comentario del dependiente o farmacéutico (opcional)" value="${(item.coment||'').replace(/"/g,'&quot;')}" onchange="updateItem(${idx},'coment',this.value)"></div>`;
     cont.appendChild(div);
   });
 }
@@ -1143,7 +1327,7 @@ async function saveRecord() {
       sucursal: sucursalNombre,
       ciudad: ciudadNombre,
       fecha,
-      items: JSON.stringify(items.map(({l, ...x}) => x))
+      items: JSON.stringify(items.map(({l, origen, ...x}) => Object.assign(x, { coment: (x.coment||'').trim() })))
     });
     hideLoading();
     alert('✅ ' + data.msg);
@@ -1292,8 +1476,8 @@ function showDetail(id) {
   const first = items[0];
   document.getElementById('modal-title').textContent = first.Sucursal + ' — ' + formatExpira(first.Fecha_Visita);
   document.getElementById('modal-body').innerHTML = `<p style="font-size:12px;color:var(--text2);margin-bottom:12px">${first.Cadena} | ${first.Ciudad} | Rep: ${first.Representante}</p>
-  <table><thead><tr><th>Código</th><th>Producto</th><th>Cant.</th><th>Lote</th><th>Expira</th><th>Estado</th></tr></thead>
-  <tbody>${items.map(i => `<tr><td>${i.Codigo_Producto}</td><td style="font-size:12px">${i.Nombre_Producto}</td><td>${i.Cantidad||'—'}</td><td>${i.Lote||'—'}</td><td>${formatExpira(i.Fecha_Expira)}</td><td>${badgeForEstado(null, i.Fecha_Expira)}</td></tr>`).join('')}</tbody></table>`;
+  <table><thead><tr><th>Código</th><th>Producto</th><th>Cant.</th><th>Lote</th><th>Expira</th><th>Estado</th><th>Comentario</th></tr></thead>
+  <tbody>${items.map(i => `<tr><td>${i.Codigo_Producto}</td><td style="font-size:12px">${i.Nombre_Producto}</td><td>${i.Cantidad===''||i.Cantidad==null?'—':i.Cantidad}</td><td>${i.Lote||'—'}</td><td>${formatExpira(i.Fecha_Expira)}</td><td>${badgeForEstado(null, i.Fecha_Expira)}</td><td style="font-size:12px">${i.Comentario||''}</td></tr>`).join('')}</tbody></table>`;
   document.getElementById('modal-detail').classList.add('open');
 }
 
